@@ -21,6 +21,13 @@ ROE за год выводится как P/B / P/E = прибыль / капи�
 
 Fail-closed: если страница недоступна или распознано слишком мало строк,
 скрипт завершается с ошибкой и НЕ пишет файл результатов.
+
+Режим аудита (--portfolio portfolio.json): сверяет ваш акционный субсчёт
+с чек-листом и с целевыми стоимостями из strategy_targets.json; для каждой
+позиции печатает статус качества, текущий вес и дельту до цели (докупить /
+сократить / заменить на отскоке). Банки и тикеры, где trailing-данные врут,
+оцениваются вручную (MANUAL_STATUS — свежие новости приоритетнее цифр
+за прошлый год, как с PLZL, отменившим дивиденды до 2030).
 """
 from __future__ import annotations
 
@@ -241,6 +248,28 @@ def score_company(row: Dict[str, Any], min_cap: float, max_pe: float,
     return hard_ok, round(score, 1), flags
 
 
+def failing_criteria(row: Dict[str, Any], min_cap: float, max_pe: float,
+                     min_roe: float) -> List[str]:
+    """Какие жёсткие критерии компания провалила (для аудита и «почти прошедших»)."""
+    fails: List[str] = []
+    if row["cap_bln"] is None or row["cap_bln"] < min_cap:
+        fails.append("кап")
+    if row["net_income_bln"] is None or row["net_income_bln"] <= 0:
+        fails.append("прибыль")
+    if row["pe"] is None or not (0 < row["pe"] <= max_pe):
+        fails.append("P/E")
+    roe = row.get("roe")
+    if roe is None:
+        roe = derive_roe(row.get("pb"), row.get("pe"))
+    if roe is None or roe < min_roe:
+        fails.append(f"ROE={roe if roe is not None else '—'}")
+    if row["debt_ebitda"] is not None and row["debt_ebitda"] > MAX_DEBT_EBITDA:
+        fails.append("долг")
+    if not row["div_yield"]:
+        fails.append("нет див.")
+    return fails
+
+
 # ==============================================================================
 # ДАННЫЕ
 # ==============================================================================
@@ -300,6 +329,165 @@ def fetch_iss_quote(session: requests.Session,
         return price_f, lot_n
     except Exception:
         return None, None
+
+
+# ==============================================================================
+# АУДИТ ПОРТФЕЛЯ
+# ==============================================================================
+
+TARGETS_FILE = "strategy_targets.json"
+WARN_WEIGHT_PCT = 25.0  # доля позиции свыше этого — сигнал сократить
+
+# Ручные оценки для компаний, которых нет в таблице (банки, финхолдинги,
+# фонды) и для тикеров, где таблица trailing-данных врёт (PLZL, ROSN, LKOH).
+# Приоритет этих оценок выше табличных: свежие новости > прошлогодние цифры.
+MANUAL_STATUS: Dict[str, Tuple[str, str]] = {
+    "SBER": ("ПРОХОДИТ_РУЧН", "банк: ROE>20%, payout 50%, 25+ лет выплат"),
+    "T": ("СПУТНИК_РУЧН", "платит ~6.7% LTM; провал 2021-2023 (санкции) — не «навсегда»"),
+    "HEAD": ("СПУТНИК_РУЧН", "монополия рекрутинга, ДД 18.8%; отрицательный капитал — артефакт байбека"),
+    "GOLD": ("МЕТАЛЛ_ТРЕЙД", "фонд золота, выплат нет; выход по сетке трекера"),
+    "PLZL": ("НЕ_ПРОХОДИТ_РУЧН", "дивиденды приостановлены до 2030 (Сухой Лог); trailing ДД 16.5% обманчив"),
+    "ROSN": ("ПРОХОДИТ_РУЧН", "2025 депрессивный (ROE занижен); с 2026 квартальные выплаты ~11% годовых"),
+    "LKOH": ("ДЕРЖАТЬ_РУЧН", "P/E 43.6 — артефакт 2025; 535 руб. за 3кв 2026; не докуплять до ясности"),
+    "TRNFP": ("ПРОХОДИТ_РУЧН", "тарифная монополия, нетто-кэш, ДД 20.7%; ROE 9.4% — артефакт старой балансовой стоимости труб"),
+}
+
+
+def load_json_strict(path: str) -> Any:
+    """Строгая загрузка JSON: битый файл — исключение (fail-closed)."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def holding_recommendation(count: int, price: Optional[float], lot: int,
+                          target_value: Optional[float]) -> Dict[str, Any]:
+    """Рекомендация по одной позиции относительно целевой стоимости.
+
+    Округление всегда вниз до целого лота, чтобы не превысить бюджет.
+    """
+    if price is None or price <= 0:
+        return {"action": "НЕТ_ЦЕНЫ (проверить вручную)", "delta_shares": 0,
+                "delta_cost": 0.0}
+    lot_n = lot if lot else 1
+    value = count * price
+    if target_value is None:
+        return {"action": "цель не задана", "delta_shares": 0, "delta_cost": 0.0}
+    if target_value <= 0:
+        if count > 0:
+            return {"action": "ЗАМЕНА: продать на отскоке", "delta_shares": -count,
+                    "delta_cost": -round(value, 2)}
+        return {"action": "нет позиции", "delta_shares": 0, "delta_cost": 0.0}
+    delta = target_value - value
+    if delta > 0:
+        # Мелкие дельты (<2% цели) не стоят комиссии — считаем «держать».
+        if delta < target_value * 0.02:
+            return {"action": "держать", "delta_shares": 0, "delta_cost": 0.0}
+        shares = int(delta / (price * lot_n)) * lot_n
+        return {"action": "докупить (траншами)", "delta_shares": shares,
+                "delta_cost": round(shares * price, 2)}
+    if delta < 0:
+        shares = int(-delta / (price * lot_n)) * lot_n
+        if shares == 0:
+            return {"action": "держать", "delta_shares": 0, "delta_cost": 0.0}
+        return {"action": "сократить (ребалансировка)", "delta_shares": -shares,
+                "delta_cost": -round(shares * price, 2)}
+    return {"action": "держать", "delta_shares": 0, "delta_cost": 0.0}
+
+
+def _evaluate_holding(ticker: str, count: int, by_ticker: Dict[str, Dict[str, Any]],
+                       session: requests.Session,
+                       args: argparse.Namespace) -> Dict[str, Any]:
+    """Качество и цена одной позиции (без веса и дельты)."""
+    item: Dict[str, Any] = {"ticker": ticker, "count": count}
+    row = by_ticker.get(ticker)
+    if ticker in MANUAL_STATUS:
+        # Ручная оценка приоритетнее таблицы (свежие новости > trailing).
+        status, note = MANUAL_STATUS[ticker]
+        item.update({"status": status, "note": note, "score": None, "fails": []})
+    elif row:
+        ok, score, flags = score_company(
+            row, args.min_cap, args.max_pe, args.min_roe)
+        item.update({
+            "status": "ПРОХОДИТ" if ok else "НЕ_ПРОХОДИТ",
+            "score": score,
+            "fails": [] if ok else failing_criteria(
+                row, args.min_cap, args.max_pe, args.min_roe),
+        })
+    else:
+        item.update({"status": "НЕТ_ДАННЫХ", "score": None, "fails": []})
+    price, lot = fetch_iss_quote(session, ticker)
+    item["price"] = price
+    item["lot"] = lot if lot else 1
+    item["value"] = round(count * price, 2) if price else None
+    return item
+
+
+def audit_portfolio(portfolio: Dict[str, Any], rows: List[Dict[str, Any]],
+                    targets: Dict[str, Any], session: requests.Session,
+                    args: argparse.Namespace) -> List[Dict[str, Any]]:
+    """Аудит субсчёта: качество каждой позиции + дельта до целевой стоимости.
+
+    Включая тикеры из strategy_targets.json, которых в портфеле ещё нет
+    (новые позиции плана).
+    """
+    by_ticker = {r["ticker"]: r for r in rows}
+    items: List[Dict[str, Any]] = []
+    for ticker, pos in portfolio.items():
+        if ticker == "CASH" or not isinstance(pos, dict):
+            continue
+        items.append(_evaluate_holding(ticker, pos.get("count", 0),
+                                       by_ticker, session, args))
+    # Новые позиции плана: в целях есть, в портфеле нет.
+    for ticker, target in targets.items():
+        if (ticker.startswith("_") or not isinstance(target, (int, float))
+                or target <= 0 or ticker in portfolio):
+            continue
+        items.append(_evaluate_holding(ticker, 0, by_ticker, session, args))
+
+    total_value = sum(i["value"] for i in items if i["value"]) or 1.0
+    for item in items:
+        item["weight_pct"] = (round(item["value"] / total_value * 100.0, 1)
+                              if item.get("value") else None)
+        target = targets.get(item["ticker"])
+        item["target"] = target
+        rec = holding_recommendation(item["count"], item["price"], item["lot"],
+                                     float(target) if target is not None else None)
+        item.update(rec)
+        if (item["weight_pct"] is not None
+                and item["weight_pct"] > WARN_WEIGHT_PCT
+                and "продать" not in rec["action"]):
+            item["action"] += f"; ВЕС>{WARN_WEIGHT_PCT:.0f}% — сократить"
+    return items
+
+
+def print_audit(items: List[Dict[str, Any]], cash: Any) -> None:
+    print()
+    print("АУДИТ АКЦИОННОГО СУБСЧЁТА (качество по чек-листу + дельта до целей)")
+    header = (f"{'Тикер':<7} {'Статус':<18} {'Цена':>9} {'Шт':>6} "
+              f"{'Стоим ₽':>10} {'Вес%':>5} {'Цель ₽':>8}  Рекомендация")
+    print(header)
+    print("-" * len(header))
+    for it in items:
+        price = f"{it['price']:.2f}" if it.get("price") else "—"
+        value = f"{it['value']:.0f}" if it.get("value") else "—"
+        weight = f"{it['weight_pct']:.1f}" if it.get("weight_pct") is not None else "—"
+        target = f"{it['target']:.0f}" if it.get("target") is not None else "—"
+        fails = (f" [провалы: {', '.join(it['fails'])}]" if it.get("fails") else "")
+        note = (f" — {it['note']}" if it.get("note") else "")
+        print(f"{it['ticker']:<7} {it['status']:<18} {price:>9} {it['count']:>6} "
+              f"{value:>10} {weight:>5} {target:>8}  "
+              f"{it['action']}"
+              + (f" ({it['delta_shares']:+d}шт/{it['delta_cost']:+.0f}₽)"
+                 if it.get("delta_shares") else "")
+              + fails + note)
+    buy_total = sum(i["delta_cost"] for i in items if i["delta_cost"] > 0)
+    sell_total = sum(i["delta_cost"] for i in items if i["delta_cost"] < 0)
+    cash_now = cash if isinstance(cash, (int, float)) else 0
+    print("-" * len(header))
+    print(f"Докупить всего: {buy_total:.0f} ₽ | Освободится от замен: "
+          f"{-sell_total:.0f} ₽ | Кэш на субсчёте: {cash_now:.0f} ₽")
+    print("Правила: замены — только на отскоке, не в дно; докупка — траншами; "
+          "выходы по сетке ведёт moex_tracker.")
 
 
 # ==============================================================================
@@ -377,24 +565,21 @@ def run(args: argparse.Namespace) -> int:
               f"{dd:>5} {pe:>6} {roe:>6} {debt:>8} {margin:>6} {s['score']:>5}  "
               f"{','.join(s['flags'])}")
 
+    # Тикеры, формально прошедшие по trailing-данным, но опровергнутые
+    # свежими новостями (ручные оценки приоритетнее).
+    manual_warn = [s["ticker"] for s in passed
+                   if MANUAL_STATUS.get(s["ticker"], ("",))[0].startswith("НЕ_")]
+    if manual_warn:
+        print(f"\nВНИМАНИЕ: {', '.join(manual_warn)} формально проходит по прошлогодним "
+              f"данным, но по свежим новостям НЕ проходит — не покупать без проверки "
+              f"(см. аудит --portfolio).")
+
     # Также показать «почти прошедших»: не хватило одного критерия.
     near: List[Dict[str, Any]] = []
     for s in scored:
         if s["passes"]:
             continue
-        fails = []
-        if s["cap_bln"] is not None and s["cap_bln"] < args.min_cap:
-            fails.append("кап")
-        if s["net_income_bln"] is None or s["net_income_bln"] <= 0:
-            fails.append("прибыль")
-        if s["pe"] is None or not (0 < s["pe"] <= args.max_pe):
-            fails.append("P/E")
-        if s["roe"] is None or s["roe"] < args.min_roe:
-            fails.append(f"ROE={s['roe'] or '—'}")
-        if s["debt_ebitda"] is not None and s["debt_ebitda"] > MAX_DEBT_EBITDA:
-            fails.append("долг")
-        if not s["div_yield"]:
-            fails.append("нет див.")
+        fails = failing_criteria(s, args.min_cap, args.max_pe, args.min_roe)
         if len(fails) == 1:
             near.append({**s, "fails": fails})
     near.sort(key=lambda s: (-s["score"], s["ticker"]))
@@ -404,6 +589,26 @@ def run(args: argparse.Namespace) -> int:
     for s in near[:10]:
         print(f"  {s['ticker']:<7} {s['name'][:24]:<24} балл {s['score']:>5}  "
               f"не хватает: {', '.join(s['fails'])}")
+
+    # ---------- Аудит субсчёта (ключ --portfolio) ----------
+    audit_items: List[Dict[str, Any]] = []
+    if args.portfolio:
+        try:
+            portfolio = load_json_strict(args.portfolio)
+            if not isinstance(portfolio, dict):
+                raise ValueError("корень JSON должен быть объектом")
+        except Exception as e:
+            print(f"ОШИБКА: {args.portfolio} не читается ({e}). "
+                  f"Аудит пропущен, результаты не записаны.")
+            return 1
+        try:
+            targets = load_json_strict(TARGETS_FILE)
+        except Exception:
+            print(f"Внимание: {TARGETS_FILE} не найден — покажу только "
+                  f"качество позиций, без дельт до целей.")
+            targets = {}
+        audit_items = audit_portfolio(portfolio, rows, targets, session, args)
+        print_audit(audit_items, portfolio.get("CASH"))
 
     # Атомарная запись результата.
     payload = {
@@ -417,6 +622,8 @@ def run(args: argparse.Namespace) -> int:
         "passed": len(passed),
         "rows": passed,
     }
+    if audit_items:
+        payload["portfolio_audit"] = audit_items
     if not args.no_save:
         atomic_write_json(OUT_FILE, payload)
         print(f"\nРезультаты записаны в {OUT_FILE} (атомарно).")
@@ -439,6 +646,10 @@ def main() -> int:
                         help="макс. P/E")
     parser.add_argument("--min-roe", type=float, default=MIN_ROE,
                         help="мин. ROE, %%")
+    parser.add_argument("--portfolio", nargs="?", const="portfolio.json",
+                        default=None,
+                        help="аудит своего портфеля: качество по чек-листу "
+                             "+ дельта до целей strategy_targets.json")
     parser.add_argument("--no-save", action="store_true",
                         help="не писать screen_results.json")
     args = parser.parse_args()

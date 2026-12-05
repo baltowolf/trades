@@ -827,4 +827,57 @@ _ok_u, _score_u, _flags_u = bs.score_company(_p_nodebt, 50.0, 15.0, 10.0)
 assert _ok_u is True and "ДОЛГ_НЕИЗВЕСТЕН" in _flags_u
 assert _score_u < _score  # 8 баллов вместо 15 за критерий долга
 
+# --- failing_criteria: какие критерии провалены.
+assert bs.failing_criteria(_p, 50.0, 15.0, 10.0) == []
+_p_bad = dict(_p); _p_bad["cap_bln"] = 10.0; _p_bad["div_yield"] = 0.0
+_fails_bad = bs.failing_criteria(_p_bad, 50.0, 15.0, 10.0)
+assert "кап" in _fails_bad and "нет див." in _fails_bad
+
+# --- holding_recommendation: дельты до цели с округлением вниз до лота.
+# Докупить: 14 акций по 284, цель 58 000 -> 190 шт вниз до целого лота.
+_rec = bs.holding_recommendation(14, 284.0, 1, 58000.0)
+assert _rec["action"] == "докупить (траншами)"
+assert _rec["delta_shares"] == 190 and _rec["delta_cost"] == 53960.0
+
+# Замена: цель 0 -> продать всё на отскоке.
+_rec_repl = bs.holding_recommendation(11, 586.4, 1, 0)
+assert _rec_repl["action"] == "ЗАМЕНА: продать на отскоке"
+assert _rec_repl["delta_shares"] == -11 and _rec_repl["delta_cost"] == -6450.4
+
+# Мелкая дельта (<2% цели) не стоит комиссии -> держать.
+_rec_small = bs.holding_recommendation(25, 317.75, 1, 8000.0)
+assert _rec_small["action"] == "держать" and _rec_small["delta_shares"] == 0
+
+# Сокращение при переборе цели: 120 акций по 162 (лот 10), цель 9 800.
+# Излишек 9 640 -> вниз до целого лота: 5 лотов = 50 шт.
+_rec_trim = bs.holding_recommendation(120, 162.0, 10, 9800.0)
+assert _rec_trim["action"] == "сократить (ребалансировка)"
+assert _rec_trim["delta_shares"] == -50 and abs(_rec_trim["delta_cost"] + 8100.0) < 1e-9
+
+# Цель не задана / цены нет.
+assert bs.holding_recommendation(10, 100.0, 1, None)["action"] == "цель не задана"
+assert bs.holding_recommendation(10, None, 1, 1000.0)["action"].startswith("НЕТ_ЦЕНЫ")
+
+# Новая позиция плана: счёт 0, цель 24 000, цена 995, лот 1 -> 24 шт.
+_rec_new = bs.holding_recommendation(0, 995.0, 1, 24000.0)
+assert _rec_new["delta_shares"] == 24 and _rec_new["delta_cost"] == 23880.0
+
+# --- load_json_strict: битый JSON -> исключение (fail-closed).
+import tempfile as _tf
+import os as _os
+_bad_path = _os.path.join(_tf.gettempdir(), "bs_bad.json")
+with open(_bad_path, "w", encoding="utf-8") as _f:
+    _f.write("{broken json")
+try:
+    bs.load_json_strict(_bad_path)
+    raise AssertionError("битый JSON должен вызывать исключение")
+except (ValueError, OSError):
+    pass
+finally:
+    _os.remove(_bad_path)
+
+# --- MANUAL_STATUS: ручные оценки не должны быть пустыми строками.
+for _tk, (_st, _note) in bs.MANUAL_STATUS.items():
+    assert _st and _note, f"MANUAL_STATUS[{_tk}] не заполнен"
+
 print("All sell-only v6 + Buffett screener tests passed cleanly.")
