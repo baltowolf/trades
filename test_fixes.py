@@ -881,3 +881,84 @@ for _tk, (_st, _note) in bs.MANUAL_STATUS.items():
     assert _st and _note, f"MANUAL_STATUS[{_tk}] не заполнен"
 
 print("All sell-only v6 + Buffett screener tests passed cleanly.")
+
+# ==============================================================================
+# 13. РЕЖИМ «ЯКОРЬ» (стратегия Б: держим для дивидендов, без сетки)
+# ==============================================================================
+
+import tempfile as _tf2
+import os as _os2
+
+# --- is_anchor: флаг читается из позиции.
+assert m.is_anchor({"count": 1, "buy_price": 10.0, "mode": "anchor"}) is True
+assert m.is_anchor(_pos()) is False
+assert m.is_anchor({"count": 1, "buy_price": 10.0, "mode": "grid"}) is False
+
+# --- load_portfolio: mode проходит в позиции, мусорное значение игнорируется.
+_pf = {
+    "AAA": {"count": 10, "buy_price": 100.0, "mode": "anchor"},
+    "BBB": {"count": 10, "buy_price": 100.0, "mode": "yolo"},
+    "CCC": {"count": 10, "buy_price": 100.0},
+    "CASH": 500,
+}
+_pf_path = _os2.path.join(_tf2.gettempdir(), "pf_anchor.json")
+with open(_pf_path, "w", encoding="utf-8") as _f:
+    json.dump(_pf, _f)
+_positions, _cash, _err = m.load_portfolio(_pf_path)
+_os2.remove(_pf_path)
+assert _err is None and _cash == 500
+assert _positions["AAA"]["mode"] == "anchor"
+assert _positions["BBB"]["mode"] is None
+assert "mode" in _positions["CCC"] and _positions["CCC"]["mode"] is None
+assert m.is_anchor(_positions["AAA"]) and not m.is_anchor(_positions["BBB"])
+
+# --- план якоря: уровни строятся (для статистики), но флаг ставится.
+_plan_anchor = m.build_position_plan(
+    "AAA", {**_pos(count=100, buy=100.0), "mode": "anchor"}, _stock(), TODAY
+)
+assert _plan_anchor is not None and _plan_anchor["anchor"] is True
+_plan_grid = m.build_position_plan("AAA", _pos(count=100, buy=100.0), _stock(), TODAY)
+assert _plan_grid["anchor"] is False
+
+_state_anchor = {"positions": {"AAA": _plan_anchor}}
+_state_grid = {"positions": {"AAA": _plan_grid}}
+
+# --- якорь НЕ продаётся ни по сетке, ни по стопу, ни по времени.
+# Цена +22% (TP3) — сетка молчит для якоря, но срабатывает для сетки.
+assert m.evaluate_profit(
+    "AAA", {"count": 100, "buy_price": 100.0, "mode": "anchor"},
+    {"last": 122.1, "bid": 122.1, "lot_size": 1}, _state_anchor
+) is None
+assert m.evaluate_profit(
+    "AAA", {"count": 100, "buy_price": 100.0},
+    {"last": 122.1, "bid": 122.1, "lot_size": 1}, _state_grid
+) is not None
+
+# 181 день владения — тайм-экзит молчит для якоря.
+_plan_anchor["opened_at"] = (TODAY - timedelta(days=181)).isoformat()
+assert m.evaluate_time(
+    "AAA", {"count": 100, "buy_price": 100.0, "mode": "anchor"},
+    {"last": 100.0, "bid": 100.0, "lot_size": 1}, _state_anchor, TODAY
+) is None
+
+# --- якорь НЕ подтягивает стоп после роста.
+# Цена выросла до +14% от входа: у сетки стоп поднимется, у якоря останется.
+_upd = {"AAA": _stock(last=114.5)}
+_state_anchor["positions"]["AAA"]["peak"] = 114.5
+_state_grid["positions"]["AAA"]["peak"] = 114.5
+m.update_stops(_state_anchor, _upd)
+m.update_stops(_state_grid, _upd)
+assert abs(_state_anchor["positions"]["AAA"]["stop_current"]
+           - _state_anchor["positions"]["AAA"]["initial_stop"]) < 1e-9
+assert _state_grid["positions"]["AAA"]["stop_current"] > \
+    _state_grid["positions"]["AAA"]["initial_stop"]
+
+# --- снятие флага якоря правкой portfolio.json включает сетку обратно
+# (проверяется через sync: pstate["anchor"] обновляется из позиции).
+_sync_state = {"positions": {"AAA": _plan_anchor}}
+m.sync_state_with_portfolio(
+    _sync_state, {"AAA": _pos(count=100, buy=100.0)}, {"AAA": _stock()}, TODAY
+)
+assert _sync_state["positions"]["AAA"]["anchor"] is False
+
+print("All sell-only v6 + anchor-mode tests passed cleanly.")

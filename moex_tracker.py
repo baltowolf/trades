@@ -455,13 +455,24 @@ def load_portfolio(filepath: str = PORTFOLIO_FILE
                                 value.get("expected_price")))
         )
         stop = _to_float_or_none(value.get("stop"))
+        # Необязательный режим владения: "mode": "anchor" = дивидендный
+        # якорь (стратегия Б). Для якоря НЕ рекомендуются сетка тейков,
+        # лестница стопов и тайм-экзит: держим для дивидендов, продаём
+        # только при сломе тезиса (ежемесячный аудит отдельным скринером).
+        mode = value.get("mode")
         positions[key.upper()] = {
             "count": count,
             "buy_price": buy_price,
             "target": target,
             "stop": stop,
+            "mode": mode if mode == "anchor" else None,
         }
     return positions, cash, None
+
+
+def is_anchor(pos: dict) -> bool:
+    """Позиция в режиме «якорь»: держим для дивидендов, выходы не ведём."""
+    return pos.get("mode") == "anchor"
 
 
 # ==============================================================================
@@ -868,6 +879,8 @@ def build_position_plan(ticker: str, pos: dict, stock: dict,
         "realized_r": 0.0,
         "closed_at": None,
         "logic_version": PLAN_LOGIC_VERSION,
+        # Режим «якорь»: сетка/стопы/тайм-экзит не применяются (стратегия Б).
+        "anchor": is_anchor(pos),
     }
 
 
@@ -955,6 +968,9 @@ def sync_state_with_portfolio(state: dict, portfolio: Dict[str, dict],
                     f"(-{INITIAL_STOP_PCT:.0f}%), "
                     f"цели={[round(x, 2) for x in plan['targets']]}"
                 )
+                if plan.get("anchor"):
+                    changes.append(f"{disp}: режим ЯКОРЬ — сетка/стопы/"
+                                   f"тайм-экзит отключены")
                 if plan.get("target") is not None:
                     changes.append(
                         f"{disp}: target={plan['target']:.2f} не используется, "
@@ -966,6 +982,15 @@ def sync_state_with_portfolio(state: dict, portfolio: Dict[str, dict],
             continue
 
         pstate["current_atr"] = float(stock.get("atr", 0.0) or 0.0)
+        # Флаг якоря обновляем при каждой синхронизации: пользователь
+        # может переключить режим правкой portfolio.json без пересборки.
+        was_anchor = bool(pstate.get("anchor"))
+        pstate["anchor"] = is_anchor(pos)
+        if was_anchor and not pstate["anchor"]:
+            changes.append(f"{disp}: режим ЯКОРЬ снят — сетка включена")
+        elif not was_anchor and pstate["anchor"]:
+            changes.append(f"{disp}: режим ЯКОРЬ — сетка/стопы/тайм-экзит "
+                           f"отключены")
         pstate["peak"] = max(float(pstate.get("peak") or last), last)
 
         expected = int(pstate.get("original_count", 0)) - int(
@@ -1097,6 +1122,9 @@ def update_stops(state: dict, tracked: Dict[str, dict]) -> None:
         stock = tracked.get(ticker)
         if not stock or pstate.get("exit_alerted"):
             continue
+        if pstate.get("anchor"):
+            # Якорь: стопы не подтягиваем — выходим только при сломе тезиса.
+            continue
         if int(pstate.get("logic_version", 0) or 0) != PLAN_LOGIC_VERSION:
             continue
         entry = float(pstate.get("plan_anchor", 0.0) or 0.0)
@@ -1128,6 +1156,9 @@ def evaluate_stop(ticker: str, pos: dict, stock: dict,
                   state: dict) -> Optional[dict]:
     pstate = state["positions"].get(ticker)
     if not pstate or pstate.get("exit_alerted"):
+        return None
+    if pstate.get("anchor"):
+        # Якорь: просадки держим, дивиденды капают (стратегия Б).
         return None
     stop = float(pstate.get("stop_current", 0.0) or 0.0)
     if stop <= 0:
@@ -1183,6 +1214,10 @@ def evaluate_profit(ticker: str, pos: dict, stock: dict,
                     state: dict) -> Optional[dict]:
     pstate = state["positions"].get(ticker)
     if not pstate or pstate.get("exit_alerted"):
+        return None
+    if pstate.get("anchor"):
+        # Якорь: прибыль не фиксируем сеткой — «время — друг хорошей
+        # компании», продаём только при сломе тезиса или перекупе.
         return None
     levels = pstate.get("levels", [])
     if not levels:
@@ -1267,6 +1302,9 @@ def evaluate_time(ticker: str, pos: dict, stock: dict, state: dict,
                   today: date) -> Optional[dict]:
     pstate = state["positions"].get(ticker)
     if not pstate or pstate.get("exit_alerted"):
+        return None
+    if pstate.get("anchor"):
+        # Якорь: срок владения не ограничен (стратегия Б).
         return None
     opened = _parse_iso_date(pstate.get("opened_at"))
     if opened is None:
@@ -1764,6 +1802,10 @@ def run_iteration(state: dict) -> bool:
         if int(pstate.get("logic_version", 0) or 0) != PLAN_LOGIC_VERSION:
             # Старый план не удалось перевести на новую сетку — не торгуем
             # по устаревшей логике, ошибка уже выведена в [SYNC].
+            continue
+        if is_anchor(pos):
+            # Режим якоря (стратегия Б): выходы не рекомендуются вовсе.
+            # Качество позиции контролирует ежемесячный аудит скринера.
             continue
 
         stop_plan = evaluate_stop(ticker, pos, stock, state)
