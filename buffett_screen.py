@@ -327,6 +327,9 @@ def run(args: argparse.Namespace) -> int:
     print(f"Сканируется компаний: {len(listed)} "
           f"(строк с тикером; ещё {len(rows) - len(listed)} без тикера, "
           f"например РЖД).")
+    print("Внимание: таблица НЕ охватывает банки и финхолдинги (SBER, T, "
+          "VTBR, МКБ, Совкомбанк и др.) — их оценивайте вручную: ROE, "
+          "достаточность капитала, доля прибыли на дивиденды.")
 
     scored: List[Dict[str, Any]] = []
     for row in listed:
