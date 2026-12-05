@@ -737,3 +737,94 @@ assert ssl_ctx is not None
 assert ssl_ctx.check_hostname is True
 
 print("All sell-only v6 tests passed cleanly.")
+
+# ==============================================================================
+# 12. СКРИНЕР БАФФЕТА (buffett_screen)
+# ==============================================================================
+
+import buffett_screen as bs
+
+# --- parse_float_ru: пробел-тысячи, проценты, пустые значения.
+assert bs.parse_float_ru("1 313.4") == 1313.4
+assert bs.parse_float_ru("11.6%") == 11.6
+assert bs.parse_float_ru("-0.3") == -0.3
+assert bs.parse_float_ru("\xa092.5") == 92.5
+assert bs.parse_float_ru("") is None
+assert bs.parse_float_ru("-") is None
+assert bs.parse_float_ru("n/a") is None
+
+# --- derive_roe: ROE = (P/B) / (P/E) * 100.
+assert abs(bs.derive_roe(1.7, 6.4) - 26.6) < 0.05   # МосБиржа
+assert bs.derive_roe(None, 6.4) is None
+assert bs.derive_roe(-1.4, 9.4) is None              # отрицательный капитал
+
+# --- parse_fund_table: синтетическая строка из 19 ячеек.
+_row_html = (
+    '<tr><td>1</td><td><a href="/x">Тест</a></td><td>TST</td>'
+    '<td><a class="charticon" href="/g"></a></td>'
+    '<td><a class="charticon2" href="/q"></a></td>'
+    "<td>100</td><td>90</td><td>500</td><td>20</td>"
+    "<td>10.0%</td><td></td><td>50%</td>"
+    "<td>5.0</td><td>2.0</td><td>1.5</td><td>4.0</td>"
+    "<td>30%</td><td>-0.5</td><td>2025-МСФО</td></tr>"
+)
+_parsed = bs.parse_fund_table(_row_html)
+assert len(_parsed) == 1
+_p = _parsed[0]
+assert _p["ticker"] == "TST" and _p["name"] == "Тест"
+assert _p["cap_bln"] == 100.0 and _p["net_income_bln"] == 20.0
+assert _p["div_yield"] == 10.0 and _p["pe"] == 5.0 and _p["pb"] == 1.5
+assert _p["ebitda_margin"] == 30.0 and _p["debt_ebitda"] == -0.5
+assert _p["report"] == "2025-МСФО"
+
+# Короткая/чужая строка игнорируется.
+assert bs.parse_fund_table("<tr><td>1</td><td>шапка</td></tr>") == []
+
+# --- score_company: образцовая компания проходит с баллом 100.
+_ok, _score, _flags = bs.score_company(_p, min_cap=50.0, max_pe=15.0, min_roe=10.0)
+assert _ok is True and _score == 100.0 and _flags == []
+assert abs(bs.derive_roe(_p["pb"], _p["pe"]) - 30.0) < 0.05  # ROE 30% — сильный
+
+# Нет дивидендов -> жёсткий провал критерия № 6.
+_p_nodiv = dict(_p); _p_nodiv["div_yield"] = 0.0
+_ok_nd, _, _ = bs.score_company(_p_nodiv, 50.0, 15.0, 10.0)
+assert _ok_nd is False
+
+# Долг/EBITDA выше порога -> жёсткий провал критерия № 5.
+_p_debt = dict(_p); _p_debt["debt_ebitda"] = 3.0
+_ok_d, _, _ = bs.score_company(_p_debt, 50.0, 15.0, 10.0)
+assert _ok_d is False
+
+# ROE ниже порога -> жёсткий провал критерия № 4.
+_p_roe = dict(_p); _p_roe["pb"] = 0.4   # ROE = 0.4/5.0 = 8%
+_ok_r, _, _ = bs.score_company(_p_roe, 50.0, 15.0, 10.0)
+assert _ok_r is False
+
+# ROE в зоне 10-15% -> проходит, но помечен ROE_SOFT.
+_p_soft = dict(_p); _p_soft["pb"] = 0.6  # ROE = 0.6/5.0 = 12%
+_ok_s, _, _flags_s = bs.score_company(_p_soft, 50.0, 15.0, 10.0)
+assert _ok_s is True and "ROE_SOFT" in _flags_s
+
+# Дивдоходность выше аномального порога -> флаг, балл снижен.
+_p_anom = dict(_p); _p_anom["div_yield"] = 40.0
+_ok_a, _score_a, _flags_a = bs.score_company(_p_anom, 50.0, 15.0, 10.0)
+assert _ok_a is True and "ДД_АНОМАЛЬНО_ВЫСОК" in _flags_a
+assert _score_a < _score
+
+# Малая капитализация -> провал критерия № 1.
+_p_small = dict(_p); _p_small["cap_bln"] = 10.0
+_ok_c, _, _ = bs.score_company(_p_small, 50.0, 15.0, 10.0)
+assert _ok_c is False
+
+# РСБУ вместо МСФО -> флаг РСБУ и потеря бонусных 5 баллов.
+_p_rsbu = dict(_p); _p_rsbu["report"] = "2025-РСБУ"
+_, _score_rsbu, _flags_rsbu = bs.score_company(_p_rsbu, 50.0, 15.0, 10.0)
+assert "РСБУ" in _flags_rsbu and _score_rsbu == 95.0
+
+# Долг неизвестен (пусто) -> проходит, но с флагом ДОЛГ_НЕИЗВЕСТЕН.
+_p_nodebt = dict(_p); _p_nodebt["debt_ebitda"] = None
+_ok_u, _score_u, _flags_u = bs.score_company(_p_nodebt, 50.0, 15.0, 10.0)
+assert _ok_u is True and "ДОЛГ_НЕИЗВЕСТЕН" in _flags_u
+assert _score_u < _score  # 8 баллов вместо 15 за критерий долга
+
+print("All sell-only v6 + Buffett screener tests passed cleanly.")
