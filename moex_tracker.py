@@ -125,7 +125,11 @@ TREND_EMA_PERIOD = 50
 TRAILING_LOOKBACK_DAYS = 22
 
 # --- Технические ---
-CHECK_INTERVAL_SECONDS = 600
+# Раз в час, а не каждые 10 минут: частый опрос не даёт преимуществ для
+# сетки +7/+14/+22% и лишь подогревает желание «что-то сделать»
+# (Benartzi & Thaler, myopic loss aversion: чем чаще смотришь, тем хуже
+# решения). Уведомления приходят в Telegram сами — смотреть график незачем.
+CHECK_INTERVAL_SECONDS = 3600
 RETRY_DELAY_SECONDS = 30
 MOEX_CONNECT_TIMEOUT = 10
 MOEX_READ_TIMEOUT = 25

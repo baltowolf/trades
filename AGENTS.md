@@ -12,7 +12,7 @@ This file guides agents working on this repository.
 
 ## Project
 
-Single-file sell-only MOEX tracker (`moex_tracker.py`, ~1900 lines). Python 3.14, sole external dependency: `requests`. Runs as a long-lived loop polling MOEX ISS every 600 s during MSK trading hours (10:00–23:50).
+Single-file sell-only MOEX tracker (`moex_tracker.py`, ~1900 lines). Python 3.14, sole external dependency: `requests`. Runs as a long-lived loop polling MOEX ISS every 3600 s during MSK trading hours (10:00–23:50).
 
 Input `portfolio.json`:
 
