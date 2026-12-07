@@ -3,13 +3,6 @@
 *.key
 *.pem
 
-# Runtime dynamic state & notifications logs
-state.json
-notifications.json
-screen_results.json
-*.tmp
-*.bak
-
 # Python artifacts
 __pycache__/
 *.py[cod]
@@ -17,6 +10,8 @@ __pycache__/
 .venv/
 venv/
 env/
+*.tmp
+*.bak
 
 # IDE & Editor files
 .idea/
