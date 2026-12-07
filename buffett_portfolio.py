@@ -206,6 +206,13 @@ def parse_float_ru(text: str) -> Optional[float]:
         return None
 
 
+def requires_nonqual_test(listlevel: Any) -> bool:
+    """Бумаги 3-го уровня листинга и вне списков = «нестандартные»:
+    брокеры обязаны предлагать неквалам тестирование рисков (456-ФЗ).
+    Уровень 1-2 — стандартные бумаги, теста не требуют."""
+    return listlevel not in (1, 2, "1", "2")
+
+
 def fmt_opt(v: Optional[float], nd: int = 1, suffix: str = "") -> str:
     if v is None:
         return "—"
@@ -299,6 +306,7 @@ def fetch_moex_universe(session: requests.Session) -> Dict[str, Dict[str, Any]]:
             "name": row[si("SHORTNAME")] or secid,
             "lot": int(row[si("LOTSIZE")] or 1),
             "sectype": str(row[si("SECTYPE")] or ""),
+            "listlevel": row[si("LISTLEVEL")],
             "cap_bln": None,
             "valtoday_mln": 0.0,
             "price": None,
@@ -450,6 +458,7 @@ def fetch_company_metrics(
         "cap_bln": sec.get("cap_bln"),
         "valtoday_mln": sec.get("valtoday_mln", 0.0),
         "is_bank": False,
+        "listlevel": sec.get("listlevel"),
         "status": "ОК",
         "fails": [],
         "flags": [],
@@ -909,17 +918,22 @@ def print_header(args: argparse.Namespace, scanned: int,
 def print_passing(passed: List[Dict[str, Any]]) -> None:
     print(f"--- ЖЁСТКИЕ КРИТЕРИИ ПРОШЛИ: {len(passed)} ---")
     header = (f"{'Тикер':<7} {'Компания':<16} {'Сектор':<18} {'Цена':>9} "
-              f"{'ДД%':>5} {'P/E':>6} {'ROE%':>6} {'Долг/EB':>8} {'Балл':>5}  Флаги")
+              f"{'ДД%':>5} {'P/E':>6} {'ROE%':>6} {'Долг/EB':>8} {'Балл':>5} "
+              f"{'Ур':>2}  Флаги")
     print(header)
     print("-" * len(header))
     for p in passed:
         price = f"{p['price']:.2f}" if p.get("price") else "—"
         debt = (fmt_opt(p.get("debt_ebitda_eff"), 2) if not p["is_bank"]
                 else (f"NPL {fmt_opt(p.get('npl_2025'))}%" if p.get("npl_2025") is not None else "банк"))
+        flags = list(p["flags"])
+        if requires_nonqual_test(p.get("listlevel")):
+            flags.insert(0, "ТЕСТ_НЕКВАЛУ")
         print(f"{p['ticker']:<7} {p['name'][:16]:<16} {p['sector'][:18]:<18} "
               f"{price:>9} {fmt_opt(p.get('div_yield')):>5} "
               f"{fmt_opt(p.get('pe_eff')):>6} {fmt_opt(p.get('roe_med')):>6} "
-              f"{debt:>8} {p['score']:>5}  {','.join(p['flags'])}")
+              f"{debt:>8} {p['score']:>5} {p.get('listlevel') or '-':>2}  "
+              f"{','.join(flags)}")
     print()
 
 
@@ -942,6 +956,9 @@ def print_target(target: List[Dict[str, Any]]) -> None:
                     if not p["is_bank"] and p.get("debt_ebitda_eff") is not None
                     else ", банк: NPL " + fmt_opt(p.get("npl_2025")) + "%"
                     if p["is_bank"] else ""))
+        if requires_nonqual_test(p.get("listlevel")):
+            basis += ("; ВНИМАНИЕ: бумага вне 1-2 уровней листинга — "
+                      "неквалу брокер предложит тест")
         print(f"{i:>2}  {p['ticker']:<7} {p['name'][:16]:<16} "
               f"{p['target_weight_pct']:>5.1f} {price:>9.2f} {p['lot']:>5} "
               f"{lots * p['lot']:>9}  {basis}")
@@ -1418,6 +1435,12 @@ def run_selftest() -> int:
     ok(r_lot["action"] == "ДОКУПИТЬ" and r_lot["delta_shares"] == 100
        and r_lot["delta_shares"] % 10 == 0,
        "докупка кратно лоту")
+
+    # --- Уровень листинга и тест для неквалов -------------------------------
+    ok(requires_nonqual_test(3) and requires_nonqual_test(None),
+       "3-й уровень и вне списков -> тест неквалу")
+    ok(not requires_nonqual_test(1) and not requires_nonqual_test(2),
+       "1-2 уровни -> без теста")
 
     # --- Портфель: строгое чтение --------------------------------------------
     import tempfile
