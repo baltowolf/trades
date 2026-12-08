@@ -1,63 +1,82 @@
 {
-  "LKOH": {
-    "count": 1,
-    "buy_price": 6065.5,
-    "mode": "anchor"
+  "AFLT": {
+    "count": 460,
+    "buy_price": 32.61
   },
-  "HEAD": {
-    "count": 5,
-    "buy_price": 2736.0,
-    "mode": "anchor"
+  "BSPB": {
+    "count": 60,
+    "buy_price": 228.85
   },
-  "SBER": {
-    "count": 14,
-    "buy_price": 285.99,
-    "mode": "anchor"
+  "VTBR": {
+    "count": 93,
+    "buy_price": 53.885
   },
-  "YDEX": {
+  "DOMRF": {
     "count": 7,
-    "buy_price": 3505,
-    "mode": "anchor"
-  },
-  "TATN": {
-    "count": 33,
-    "buy_price": 610.1,
-    "mode": "anchor"
-  },
-  "PLZL": {
-    "count": 9,
-    "buy_price": 1106.3
-  },
-  "ROSN": {
-    "count": 25,
-    "buy_price": 386.7,
-    "mode": "anchor"
-  },
-  "T": {
-    "count": 4,
-    "buy_price": 270.59
+    "buy_price": 2109.0
   },
   "IRAO": {
-    "count": 3000,
-    "buy_price": 2.832,
-    "mode": "anchor"
+    "count": 6200,
+    "buy_price": 2.5476
+  },
+  "X5": {
+    "count": 6,
+    "buy_price": 2251.5
+  },
+  "LKOH": {
+    "count": 2,
+    "buy_price": 5903.3
+  },
+  "MDMG": {
+    "count": 12,
+    "buy_price": 1210.8
   },
   "MOEX": {
-    "count": 60,
-    "buy_price": 163.82,
-    "mode": "anchor"
+    "count": 90,
+    "buy_price": 162.53
+  },
+  "MTSS": {
+    "count": 80,
+    "buy_price": 166.2
+  },
+  "OZON": {
+    "count": 4,
+    "buy_price": 3270.0
+  },
+  "PLZL": {
+    "count": 15,
+    "buy_price": 1055.0
+  },
+  "ROSN": {
+    "count": 45,
+    "buy_price": 353.99
+  },
+  "SBER": {
+    "count": 49,
+    "buy_price": 279.95
   },
   "CHMF": {
     "count": 11,
     "buy_price": 707.8
   },
+  "SVCB": {
+    "count": 1400,
+    "buy_price": 10.56
+  },
+  "TATN": {
+    "count": 33,
+    "buy_price": 610.1
+  },
+  "HEAD": {
+    "count": 5,
+    "buy_price": 2736.0
+  },
+  "YDEX": {
+    "count": 7,
+    "buy_price": 3505.0
+  },
   "PRMD": {
     "count": 6,
     "buy_price": 421.45
-  },
-  "GOLD": {
-    "count": 9652,
-    "buy_price": 2.7855
-  },
-  "CASH": 150
+  }
 }
